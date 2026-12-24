@@ -24,36 +24,31 @@
 #define DISRUPTORCPP_SHMANAGER_HPP
 //20150721 kojh create
 
-#include <sys/ipc.h> 
-#include <sys/shm.h> 
-#include <string.h> 
-#include <unistd.h> 
-#include <errno.h> 
-#include <stdio.h> 
-#include <string> 
+#include <cstddef>
+#include <string>
+
+typedef int shm_key_t;
 
 ////////////////////////////////////////////////////////////////////////////////
 class SharedMemoryManager
 {
     public:
-        SharedMemoryManager();
+        SharedMemoryManager() : sh_mem_id_(-1), sh_mem_start_addr_(NULL) {}
 
+        // 이미 있으면 기존 공유메모리를 연다 (*first_created = false)
+        bool CreateShMem(shm_key_t key, size_t size, bool* first_created);
         bool AttachShMem();
         bool DetachShMem();
         bool RemoveShMem();
-        bool GetShMem(key_t key, size_t size);
-        bool CreateShMem(key_t key, size_t size,bool* first_created);
-        void* GetShMemStartAddr() { return sh_mem_start_addr_ ; }
-        const char* GetLastErrMsg() { return err_msg_.c_str(); }
+        void* GetShMemStartAddr() const { return sh_mem_start_addr_ ; }
+        const char* GetLastErrMsg() const { return err_msg_.c_str(); }
 
     private:
-        key_t   sh_mem_key_  ;
+        bool Fail(const char* what);
+
         int     sh_mem_id_   ;
-        size_t  sh_mem_size_ ;
-        void*   sh_mem_start_addr_ ;
-        int     total_attached_ ;
-        std::string err_msg_ ;  
+        void*   sh_mem_start_addr_ ; // 연결되지 않은 상태면 NULL
+        std::string err_msg_ ;
 };
 
 #endif
-

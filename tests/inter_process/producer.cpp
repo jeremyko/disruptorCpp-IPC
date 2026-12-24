@@ -43,10 +43,10 @@ void TestFunc()
         my_index = g_shared_mem_ring_buffer.ClaimIndex(0);
         my_data.producer_id = 0;
         my_data.data = i ;
-#ifdef DEBUG_WRITE_
+#ifdef DEBUG_WRITE
         char msg_buffer[1024];
         snprintf(msg_buffer, sizeof(msg_buffer), 
-                "[id:%d] [%s-%d] write data / my_index[%" PRId64 "] data [%d]", 
+                "[id:%d] [%s-%d] write data / my_index[%" PRId64 "] data [%zu]", 
                 0, __func__, __LINE__, my_index, i );
         {AtomicPrint atomicPrint(msg_buffer);}
 #endif
@@ -62,16 +62,16 @@ int main(int argc, char* argv[])
     SUM_TILL_THIS = 10000;
     int MAX_RBUFFER_CAPACITY = 4096; 
     if(! g_shared_mem_ring_buffer.InitRingBuffer(MAX_RBUFFER_CAPACITY) ) { 
-        //Error!
+        std::cerr << "InitRingBuffer failed : " << g_shared_mem_ring_buffer.GetLastErrMsg() << '\n';
         return 1; 
     }
     ElapsedTime elapsed;
     for ( g_test_index=0; g_test_index < MAX_TEST; g_test_index++) {
         TestFunc();
         long long nElapsedMicro= elapsed.SetEndTime(MICRO_SEC_RESOLUTION);
-        std::cout << "**** procucer test " << g_test_index << " / count:"
+        std::cout << "**** producer test " << g_test_index << " / count:"
                   << SUM_TILL_THIS << " -> elapsed : "<< nElapsedMicro << "(micro sec) /"
-                  << (long long) (10000L*1000000L)/nElapsedMicro <<" TPS\n";
+                  << (long long)SUM_TILL_THIS * 1000000LL / (nElapsedMicro > 0 ? nElapsedMicro : 1) <<" TPS\n";
     }
     return 0;
 }

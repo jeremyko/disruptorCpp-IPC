@@ -24,135 +24,106 @@
 #define WAIT_STRATEGY_INTERFACE_HPP
 //20150721 kojh create
 
+#include <chrono>
 #include <thread>
-#include <sys/time.h>
 #include "common_def.hpp"
-#include "ring_buffer_on_shmem.hpp"
+#include "shared_notifier.hpp"
 
-typedef enum _ENUM_WAIT_STRATEGY_
+enum ENUM_WAIT_STRATEGY
 {
     BLOCKING_WAIT,
     YIELDING_WAIT,
     SLEEPING_WAIT
-} ENUM_WAIT_STRATEGY;
+};
 
 ///////////////////////////////////////////////////////////////////////////////
 class WaitStrategyInterface
 {
     public:
-        WaitStrategyInterface() {};
-        virtual ~WaitStrategyInterface() {};
-        virtual int64_t Wait( int64_t nIndex ) =0;
-        virtual void SignalAllWhenBlocking() = 0; //blocking strategy only
+        explicit WaitStrategyInterface(RingBufferStatusOnSharedMem* status) : status_(status) {}
+        virtual ~WaitStrategyInterface() {}
+        // index 가 commit 될 때까지 대기하고, 현재 cursor 를 반환한다.
+        virtual int64_t Wait(int64_t index) = 0;
+        virtual void SignalAllWhenBlocking() {} //blocking strategy only
     protected:
-        RingBufferStatusOnSharedMem* pRingBufferStatusOnSharedMem_;
+        RingBufferStatusOnSharedMem* status_;
 };
 
 ///////////////////////////////////////////////////////////////////////////////
-class YieldingWaitStrategy:public WaitStrategyInterface
+class YieldingWaitStrategy : public WaitStrategyInterface
 {
     public:
-        YieldingWaitStrategy(RingBufferStatusOnSharedMem* pRingBufferStatusOnSharedMem) 
-        {
-            pRingBufferStatusOnSharedMem_= pRingBufferStatusOnSharedMem ;
-        };
-        ~YieldingWaitStrategy() { };
+        using WaitStrategyInterface::WaitStrategyInterface;
 
-        int64_t Wait(int64_t nIndex) {
-            int nCounter = 100;
-            while (true) {
-                int64_t nCurrentCursor = pRingBufferStatusOnSharedMem_->cursor.load() ;
-                if( nIndex > nCurrentCursor ) {
-                    //spins --> yield
-                    if(nCounter ==0) {
-                        std::this_thread::yield();
-                    } else {
-                        nCounter--;
-                    }
-                    continue;
+        int64_t Wait(int64_t index) override {
+            //spins --> yield
+            int spin_count = 100;
+            int64_t cursor;
+            while((cursor = status_->cursor.load()) < index) {
+                if(spin_count > 0) {
+                    spin_count--;
                 } else {
-                    return nCurrentCursor;
+                    std::this_thread::yield();
                 }
-            }//while
-        }
-        void SignalAllWhenBlocking() {  //blocking strategy only
+            }
+            return cursor;
         }
 };
 
 ///////////////////////////////////////////////////////////////////////////////
-class SleepingWaitStrategy:public WaitStrategyInterface
+class SleepingWaitStrategy : public WaitStrategyInterface
 {
     public:
-        SleepingWaitStrategy( RingBufferStatusOnSharedMem* pRingBufferStatusOnSharedMem) 
-        {
-            pRingBufferStatusOnSharedMem_= pRingBufferStatusOnSharedMem ;
-        };
-        ~SleepingWaitStrategy() { };
+        using WaitStrategyInterface::WaitStrategyInterface;
 
-        int64_t Wait(int64_t nIndex) {
-            int nCounter = 200;
-
-            while (true) {
-                int64_t nCurrentCursor = pRingBufferStatusOnSharedMem_->cursor.load() ;
-                if( nIndex > nCurrentCursor ) {
-                    //spins --> yield --> sleep
-                    if(nCounter > 100) {
-                        nCounter--;
-                    } else if(nCounter > 0) {
-                        std::this_thread::yield();
-                        nCounter--;
-                    } else {
-                        std::this_thread::sleep_for(std::chrono::nanoseconds(1)); 
-                    }
-                    continue;
+        int64_t Wait(int64_t index) override {
+            //spins --> yield --> sleep
+            int counter = 200;
+            int64_t cursor;
+            while((cursor = status_->cursor.load()) < index) {
+                if(counter > 100) {
+                    counter--;
+                } else if(counter > 0) {
+                    counter--;
+                    std::this_thread::yield();
                 } else {
-                    return nCurrentCursor;
+                    std::this_thread::sleep_for(std::chrono::nanoseconds(1));
                 }
-            }//while
-        }
-        void SignalAllWhenBlocking() { //blocking strategy only
+            }
+            return cursor;
         }
 };
 
-///////////////////////////////////////////////////////////////////////////////
-class BlockingWaitStrategy:public WaitStrategyInterface
+class BlockingWaitStrategy : public WaitStrategyInterface
 {
     public:
-        BlockingWaitStrategy( RingBufferStatusOnSharedMem* pRingBufferStatusOnSharedMem) 
-        {
-            pRingBufferStatusOnSharedMem_= pRingBufferStatusOnSharedMem ;
-        };
-        ~BlockingWaitStrategy() { };
+        explicit BlockingWaitStrategy(RingBufferStatusOnSharedMem* status)
+            : WaitStrategyInterface(status), notifier_(&status->notifier) {}
 
-        int64_t Wait(int64_t nIndex) {
-            while (true) {
-                int64_t nCurrentCursor = pRingBufferStatusOnSharedMem_->cursor.load() ;
-                if( nIndex > nCurrentCursor ) {
-                    struct timespec timeToWait;
-                    struct timeval now;
-                    gettimeofday(&now,NULL);
-                    timeToWait.tv_sec  = now.tv_sec;
-                    timeToWait.tv_nsec = now.tv_usec * 1000;
-                    timeToWait.tv_sec += 1;
-                    //timeToWait.tv_nsec += 100;
-                    pthread_mutex_lock(&(pRingBufferStatusOnSharedMem_->mtx_lock) );
-
-                    pthread_cond_timedwait(& (pRingBufferStatusOnSharedMem_->cond_var), 
-                                           &(pRingBufferStatusOnSharedMem_->mtx_lock),
-                                           & timeToWait );
-                    pthread_mutex_unlock(&(pRingBufferStatusOnSharedMem_->mtx_lock));
+        int64_t Wait(int64_t index) override {
+            //spins --> yield --> block
+            //데이터가 계속 들어오는 동안 메시지마다 잠들고 깨우는 비용을 피한다.
+            int counter = 200;
+            int64_t cursor;
+            while((cursor = status_->cursor.load()) < index) {
+                if(counter > 100) {
+                    counter--;
+                } else if(counter > 0) {
+                    counter--;
+                    std::this_thread::yield();
                 } else {
-                    return nCurrentCursor;
+                    notifier_.WaitOnce([&] { return status_->cursor.load() >= index; });
                 }
-            }//while
+            }
+            return cursor;
         }
-        void SignalAllWhenBlocking() {  //blocking strategy only
-            //생산자가 Commit 시 호출됨.
-            pthread_mutex_lock(&(pRingBufferStatusOnSharedMem_->mtx_lock));
-            pthread_cond_broadcast(&(pRingBufferStatusOnSharedMem_->cond_var));
-            pthread_mutex_unlock(&(pRingBufferStatusOnSharedMem_->mtx_lock));
+
+        void SignalAllWhenBlocking() override { //생산자가 Commit 시 호출됨.
+            notifier_.NotifyAll();
         }
+
+    private:
+        SharedNotifier notifier_;
 };
 
 #endif //WAIT_STRATEGY_INTERFACE_HPP
-

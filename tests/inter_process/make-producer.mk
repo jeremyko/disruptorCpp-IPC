@@ -3,19 +3,21 @@ CXXFLAGS += -Wall -std=c++11 -g -O2
 
 #CXXFLAGS+= -DDEBUG_WRITE
 
-LIBS += -lpthread 
+LIBS += -lpthread
 
 SRCS = producer.cpp ../../shared_mem_manager.cpp ../../ring_buffer_on_shmem.cpp
-OBJECTS = producer.o ../../shared_mem_manager.o ../../ring_buffer_on_shmem.o
+HEADERS = $(wildcard ../../*.hpp)
+OBJECTS = $(SRCS:.cpp=.o)
 TARGET = producer
 
-$(TARGET) : $(OBJECTS) $(LINK) 
+$(TARGET) : $(OBJECTS)
 	$(CXX) -o $(TARGET) $(OBJECTS) $(LIBS)
 
-producer.o : ../../shared_mem_manager.hpp ../../ring_buffer.hpp ../../shared_mem_manager.cpp ../../ring_buffer_on_shmem.cpp
+$(OBJECTS) : $(HEADERS)
 
 all: $(TARGET)
 
 clean :
 	rm -f $(OBJECTS) $(TARGET)
 
+.PHONY: all clean

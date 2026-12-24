@@ -4,5 +4,7 @@ tags
 producer
 consumer
 inter_thread_test
+regression_test
+bench_strategy
 
 

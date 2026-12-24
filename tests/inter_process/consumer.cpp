@@ -45,7 +45,8 @@ void TestFunc(int customer_id)
     //1. register
     int64_t index_for_customer_use = -1;
     if(!g_shared_mem_ring_buffer.RegisterConsumer(customer_id, &index_for_customer_use )) {
-        return; //error
+        std::cerr << "RegisterConsumer failed : " << g_shared_mem_ring_buffer.GetLastErrMsg() << '\n';
+        exit(1);
     }
     //2. run
     size_t   sum =  0;
@@ -90,23 +91,23 @@ void TestFunc(int customer_id)
     } //for
 
     long long nElapsedMicro= g_elapsed.SetEndTime(MICRO_SEC_RESOLUTION);
-    snprintf(msg_buffer, sizeof(msg_buffer), "**** consumer test %lu count %lu -> "
+    snprintf(msg_buffer, sizeof(msg_buffer), "**** consumer test %zu count %zu -> "
             "elapsed :%lld (micro sec) TPS %lld", 
         g_test_index , SUM_TILL_THIS , nElapsedMicro, 
-        (long long) (10000L*1000000L)/nElapsedMicro );
-    DEBUG_LOG(msg_buffer);
+        (long long)SUM_TILL_THIS * 1000000LL / (nElapsedMicro > 0 ? nElapsedMicro : 1) );
+    {AtomicPrint atomicPrint(msg_buffer);}
 
     if(sum != SUM_ALL) {
         snprintf(msg_buffer, sizeof(msg_buffer), 
             "\t\t\t\t\t\t\t\t\t\t\t\t********* SUM ERROR : ThreadWorkRead "
-            "[id:%d] Exiting, Sum =%" PRId64 " / g_test_index[%lu]", 
+            "[id:%d] Exiting, Sum =%zu / g_test_index[%zu]", 
             customer_id, sum, g_test_index);
         {AtomicPrint atomicPrint(msg_buffer);}
-        exit(0);
+        exit(1);
     } else {
         snprintf(msg_buffer, sizeof(msg_buffer), 
                 "\t\t\t\t\t\t\t\t\t\t\t\t********* SUM OK : ThreadWorkRead "
-                "[id:%d] Sum =%" PRId64 " / g_test_index[%lu]", 
+                "[id:%d] Sum =%zu / g_test_index[%zu]", 
                 customer_id, sum,g_test_index );
         {AtomicPrint atomicPrint(msg_buffer);}
     }
@@ -130,7 +131,7 @@ int main(int argc, char* argv[])
     std::cout << "********* SUM_ALL : " << SUM_ALL << '\n';
 
     if(! g_shared_mem_ring_buffer.InitRingBuffer(MAX_RBUFFER_CAPACITY) ) { 
-        //Error!
+        std::cerr << "InitRingBuffer failed : " << g_shared_mem_ring_buffer.GetLastErrMsg() << '\n';
         return 1; 
     }
     for ( g_test_index=0; g_test_index < MAX_TEST; g_test_index++) {

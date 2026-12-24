@@ -19,8 +19,15 @@
     ./consumer 0
     ./consumer 1
     ./producer
-    # make sure reset shared memory running 'ipcrm -M your_shmkey' 
-    # if you have changed buffer size or number of producers/consumers.
+    # shared memory remains after the test, so a restarted consumer resumes from its last read index.
+    # to start over, or if you have changed the buffer size : ipcrm -M 123456
+
+A producer waits when the buffer is full until every registered consumer reads the data.
+A consumer that is gone for good still holds the producer, until the shared memory is reset.
+
+### regression test
+    cd tests/regression
+    make test
 
 ### arbitrary length of data
 There is one downside here. this is a method of pre-allocating data of a fixed length, putting it in the ring buffer, and using it. 

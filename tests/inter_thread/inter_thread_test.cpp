@@ -31,6 +31,9 @@
 #include "../../atomic_print.hpp"
 #include "../../elapsed_time.hpp"
 
+//inter_process 예제와 공유메모리가 겹치지 않도록 다른 key 사용
+const shm_key_t SHM_KEY = DEFAULT_SHM_KEY + 1;
+
 size_t g_test_index     =0;
 size_t MAX_PRODUCER_CNT =0; 
 size_t MAX_CONSUMER_CNT =0;
@@ -100,14 +103,14 @@ void ThreadWorkRead(std::string tid, int my_id, int64_t index_for_customer_use)
     if(sum != SUM_ALL) {
         snprintf(msg_buffer, sizeof(msg_buffer), 
             "\t\t\t\t\t\t\t\t\t\t\t\t********* SUM ERROR : ThreadWorkRead "
-            "[id:%d] Exiting, Sum =%lu / g_test_index[%lu]", 
+            "[id:%d] Exiting, Sum =%zu / g_test_index[%zu]", 
             my_id, sum, g_test_index);
         {AtomicPrint atomicPrint(msg_buffer);}
-        exit(0);
+        exit(1);
     } else {
         snprintf(msg_buffer, sizeof(msg_buffer), 
             "\t\t\t\t\t\t\t\t\t\t\t\t********* SUM OK : ThreadWorkRead "
-            "[id:%d] Sum =%lu / g_test_index[%lu]", my_id, sum,g_test_index );
+            "[id:%d] Sum =%zu / g_test_index[%zu]", my_id, sum,g_test_index );
         {AtomicPrint atomicPrint(msg_buffer);}
     }
 }
@@ -123,7 +126,8 @@ void TestFunc()
     for(size_t i = 0; i < MAX_CONSUMER_CNT; i++) {
         int64_t index_for_customer_use = -1;
         if(!g_shared_mem_ring_buffer.RegisterConsumer(i, &index_for_customer_use )) {
-            return; //error
+            std::cerr << "RegisterConsumer failed : " << g_shared_mem_ring_buffer.GetLastErrMsg() << '\n';
+            exit(1);
         }
         DEBUG_LOG("index_for_customer_use = " <<index_for_customer_use );
         vec_consumer_indexes.push_back(index_for_customer_use);
@@ -134,7 +138,7 @@ void TestFunc()
     }
     //producer run
     for(size_t i = 0; i < MAX_PRODUCER_CNT; i++) {
-        producer_threads.push_back (std::thread (ThreadWorkWrite, "procucer", i ) );
+        producer_threads.push_back (std::thread (ThreadWorkWrite, "producer", i ) );
     }
     for(size_t i = 0; i < MAX_PRODUCER_CNT; i++) {
         producer_threads[i].join();
@@ -148,16 +152,16 @@ void TestFunc()
 int main(int argc, char* argv[])
 {
     size_t MAX_TEST = 1;
-    SUM_TILL_THIS = 10;
-    size_t MAX_RBUFFER_CAPACITY = 4096*4; 
-    MAX_PRODUCER_CNT = 1; 
-    MAX_CONSUMER_CNT = 10; 
+    SUM_TILL_THIS = 100000; //링버퍼를 여러 바퀴 순회하도록 버퍼보다 크게
+    size_t MAX_RBUFFER_CAPACITY = 4096; 
+    MAX_PRODUCER_CNT = 2; 
+    MAX_CONSUMER_CNT = 4; 
     SUM_ALL =  ( ( SUM_TILL_THIS * ( SUM_TILL_THIS + 1 ) ) /2 ) ; 
     SUM_ALL *= MAX_PRODUCER_CNT; 
     std::cout << "********* SUM_ALL : " << SUM_ALL << '\n';
 
-    if(! g_shared_mem_ring_buffer.InitRingBuffer(MAX_RBUFFER_CAPACITY) ) { 
-        //Error!
+    if(! g_shared_mem_ring_buffer.InitRingBuffer(MAX_RBUFFER_CAPACITY, SHM_KEY) ) { 
+        std::cerr << "InitRingBuffer failed : " << g_shared_mem_ring_buffer.GetLastErrMsg() << '\n';
         return 1; 
     }
     ElapsedTime elapsed;
@@ -165,9 +169,12 @@ int main(int argc, char* argv[])
         TestFunc();
     }
     long long nElapsedMicro= elapsed.SetEndTime(MICRO_SEC_RESOLUTION);
-    std::cout << "**** test " << g_test_index << " / count:"<< SUM_TILL_THIS 
+    std::cout << "**** test " << g_test_index << " / count:"<< MAX_PRODUCER_CNT * SUM_TILL_THIS
         << " -> elapsed : "<< nElapsedMicro << "(micro sec) /"
-        << (long long) (10000L*1000000L)/nElapsedMicro <<" TPS\n";
+        << (long long)(MAX_PRODUCER_CNT * SUM_TILL_THIS * MAX_TEST) * 1000000LL
+            / (nElapsedMicro > 0 ? nElapsedMicro : 1) <<" TPS\n";
+    //남겨두면 다음 실행 때 이번 소비자들이 등록된 상태로 남는다
+    g_shared_mem_ring_buffer.TerminateRingBuffer();
     return 0;
 }
 

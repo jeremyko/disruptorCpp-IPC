@@ -1,0 +1,63 @@
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false # 한쪽이 실패해도 다른 OS 결과를 확인한다
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Environment
+        run: |
+          uname -a
+          g++ --version
+
+      - name: Build
+        run: |
+          make -C tests/regression
+          make -C tests/inter_thread
+          make -C tests/benchmark
+          make -C tests/inter_process -f make-producer.mk
+          make -C tests/inter_process -f make-consumer.mk
+
+      # 멈춘 테스트는 60초 뒤 SIGALRM 으로 종료되어 실패로 처리된다
+      - name: Regression test
+        run: ./tests/regression/regression_test
+
+      - name: Inter thread example
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: ./tests/inter_thread/inter_thread_test
+
+      - name: Inter process example
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          cd tests/inter_process
+          ./consumer 0 & c0=$!
+          ./consumer 1 & c1=$!
+          sleep 1
+          ./producer
+          wait $c0
+          wait $c1
+
+      # 로그인 없이도 볼 수 있도록 결과를 실행 요약(annotation)에도 남긴다
+      - name: Wait strategy benchmark
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: |
+          set -o pipefail
+          ./tests/benchmark/bench_strategy 1000 | tee bench.txt
+          echo "::notice title=benchmark ${{ matrix.os }}::$(awk '{printf "%s%%0A", $0}' bench.txt)"

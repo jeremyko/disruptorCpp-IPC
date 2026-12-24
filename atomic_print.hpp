@@ -20,8 +20,12 @@
  THE SOFTWARE.
  ****************************************************************************/
 
+#ifndef DISRUPTORCPP_ATOMIC_PRINT_HPP
+#define DISRUPTORCPP_ATOMIC_PRINT_HPP
+
 #include <iostream>
 #include <mutex>
+#include <string>
 
 ///////////////////////////////////////////////////////////////////////////////
 class AtomicPrint
@@ -31,7 +35,7 @@ class AtomicPrint
             lock_mutex_.lock();
         }
 
-        AtomicPrint(std::string msg) {
+        explicit AtomicPrint(const std::string& msg) {
             lock_mutex_.lock();
             std::cout << msg <<"\n";
         }
@@ -43,3 +47,5 @@ class AtomicPrint
     private:
         static std::mutex lock_mutex_ ;
 };
+
+#endif //DISRUPTORCPP_ATOMIC_PRINT_HPP

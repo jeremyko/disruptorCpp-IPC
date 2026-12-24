@@ -23,56 +23,49 @@
 #ifndef DISRUPTORCPP_RING_BUFFER_HPP
 #define DISRUPTORCPP_RING_BUFFER_HPP
 
-#include <iostream>
-#include <memory>
-#include <vector>
-#include "common_def.hpp" 
-        
+#include <cstddef>
+#include <cstdint>
+
 ////////////////////////////////////////////////////////////////////////////////
+// 이미 할당된 메모리(공유메모리)를 링버퍼로 접근하기 위한 뷰. 메모리를 소유하지 않는다.
 template<typename T>
 class RingBuffer
 {
     public:
-        RingBuffer() {
-            capacity_ = DEFAULT_RING_BUFFER_SIZE;
-            buffer_.reserve(DEFAULT_RING_BUFFER_SIZE);
-        }
-        RingBuffer(const std::vector<T>& buffer) : buffer_(buffer) {}
-        
-        T& operator[](const int64_t & sequence) { 
-            return buffer_[sequence & (capacity_ - 1)]; //only when multiple of 2
-        }
-        
-        int64_t GetTranslatedIndex( int64_t sequence) {
-            int64_t translated_index = (sequence & (capacity_ - 1)) ; 
-            return translated_index ;
+        RingBuffer() : start_(NULL), capacity_(0) {}
+
+        // 2의 거듭제곱만 가능 (인덱스를 & 연산으로 변환하기 위해)
+        static bool IsValidCapacity(size_t capacity) {
+            return capacity != 0 && (capacity & (capacity - 1)) == 0;
         }
 
-        bool SetCapacity(size_t capacity) {
-            bool is_power2 =  capacity && !( (capacity-1) & capacity ) ; 
-            if( is_power2 ==0 ) {
-                DEBUG_ELOG("Buffer capacity error: power of 2 required!");
+        bool Attach(T* start, size_t capacity) {
+            if(start == NULL || !IsValidCapacity(capacity)) {
                 return false;
             }
-
-            try {
-                buffer_.reserve(capacity);
-            } catch (const std::length_error& le) {
-                DEBUG_ELOG("Length error: " << le.what() );
-                return false;
-            }
+            start_    = start;
             capacity_ = capacity;
             return true;
         }
 
+        void Detach() {
+            start_    = NULL;
+            capacity_ = 0;
+        }
+
+        size_t GetCapacity() const { return capacity_; }
+
+        int64_t GetTranslatedIndex(int64_t sequence) const {
+            return sequence & (static_cast<int64_t>(capacity_) - 1);
+        }
+
+        T& operator[](int64_t sequence) const {
+            return start_[GetTranslatedIndex(sequence)];
+        }
+
     private:
-        size_t          capacity_ ;
-        std::vector<T>  buffer_;
-        RingBuffer(const RingBuffer&);
-        void operator=(const RingBuffer&);
-        RingBuffer(RingBuffer&&);
-        void operator=(const RingBuffer&&);
+        T*      start_;
+        size_t  capacity_;
 };
 
 #endif //DISRUPTORCPP_RING_BUFFER_HPP
-

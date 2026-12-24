@@ -3,19 +3,21 @@ CXXFLAGS += -Wall -std=c++11 -g -O2
 
 #CXXFLAGS+= -DDEBUG_READ
 
-LIBS += -lpthread 
+LIBS += -lpthread
 
 SRCS = consumer.cpp ../../shared_mem_manager.cpp ../../ring_buffer_on_shmem.cpp
-OBJECTS = consumer.o ../../shared_mem_manager.o ../../ring_buffer_on_shmem.o
+HEADERS = $(wildcard ../../*.hpp)
+OBJECTS = $(SRCS:.cpp=.o)
 TARGET = consumer
 
-$(TARGET) : $(OBJECTS) $(LINK) 
+$(TARGET) : $(OBJECTS)
 	$(CXX) -o $(TARGET) $(OBJECTS) $(LIBS)
 
-producer.o : ../../shared_mem_manager.hpp ../../ring_buffer.hpp ../../shared_mem_manager.cpp ../../ring_buffer_on_shmem.cpp
+$(OBJECTS) : $(HEADERS)
 
 all: $(TARGET)
 
 clean :
 	rm -f $(OBJECTS) $(TARGET)
 
+.PHONY: all clean

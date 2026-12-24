@@ -19,96 +19,82 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
  ****************************************************************************/
+
 //20150721 kojh create
 
-#include "shared_mem_manager.hpp" 
-#include "common_def.hpp" 
+#include "shared_mem_manager.hpp"
+#include "common_def.hpp"
+
+#include <errno.h>
+#include <string.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 
 ///////////////////////////////////////////////////////////////////////////////
-SharedMemoryManager::SharedMemoryManager(): 
-    sh_mem_id_(-1), sh_mem_size_(0), sh_mem_start_addr_(NULL) , total_attached_(0)
+bool SharedMemoryManager::Fail(const char* what)
 {
-
+    err_msg_ = std::string(what) + " error: " + strerror(errno);
+    DEBUG_ELOG(err_msg_);
+    return false;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-bool SharedMemoryManager::CreateShMem(key_t key, size_t size, bool* first_created)
-{            
-    sh_mem_key_  = key ;
-    sh_mem_size_ = size;
-    sh_mem_id_ = shmget((key_t)key, size, IPC_CREAT | IPC_EXCL | 0666 ); 
+bool SharedMemoryManager::CreateShMem(shm_key_t key, size_t size, bool* first_created)
+{
     *first_created = false;
-    if (sh_mem_id_ < 0) {
-        if(errno == EINVAL ) {
-            err_msg_ = std::string("shmget error: key [ ") + 
-                       std::to_string(key) + std::string(strerror(errno)) ;
-            DEBUG_ELOG(err_msg_);
-        } else if(errno == EEXIST || errno == EACCES ) {
-            return GetShMem(key,size);
-        } else {
-            err_msg_ = std::string("shmget error: key [ ") + 
-                       std::to_string(key) + std::string(strerror(errno)) ;
-            DEBUG_ELOG(err_msg_);
-        }
-        return false;
+    sh_mem_id_ = shmget(key, size, IPC_CREAT | IPC_EXCL | 0666);
+    if(sh_mem_id_ >= 0) {
+        *first_created = true;
+        return true;
     }
-    *first_created = true;
-    return true;
+    if(errno == EEXIST) {
+        sh_mem_id_ = shmget(key, size, 0666);
+        if(sh_mem_id_ >= 0) {
+            return true;
+        }
+        if(errno == EINVAL) {
+            return Fail("shmget (existing shared memory is smaller than requested)");
+        }
+    }
+    return Fail("shmget");
 }
 
-///////////////////////////////////////////////////////////////////////////////
-bool SharedMemoryManager::GetShMem(key_t key, size_t size)
-{            
-    sh_mem_key_  = key ;
-    sh_mem_size_ = size;
-    sh_mem_id_ = shmget((key_t)key, size, 0666 );
-    if (sh_mem_id_ < 0) {
-        err_msg_ = "shmget error: " + std::string(strerror(errno)) ;
-        DEBUG_ELOG(err_msg_);
-        return false;
-    }
-    return true;
-}
 ///////////////////////////////////////////////////////////////////////////////
 bool SharedMemoryManager::AttachShMem()
-{            
-	sh_mem_start_addr_ = shmat(sh_mem_id_ , NULL, 0);
-	if (sh_mem_start_addr_ == (void *) -1) {
-        DEBUG_ELOG("shmat error: "<< strerror(errno) <<",sh_mem_id_="<<sh_mem_id_);
-		return false;
-	}
-    total_attached_ ++ ;
+{
+    void* addr = shmat(sh_mem_id_, NULL, 0);
+    if(addr == reinterpret_cast<void*>(-1)) {
+        return Fail("shmat");
+    }
+    sh_mem_start_addr_ = addr;
     return true;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 bool SharedMemoryManager::DetachShMem()
-{            
-	if (sh_mem_start_addr_ == NULL) {
-        DEBUG_ELOG("Error : shared mem start addr is NULL");
-		return false;
+{
+    if(sh_mem_start_addr_ == NULL) {
+        err_msg_ = "shared memory is not attached";
+        return false;
     }
-	if (shmdt(sh_mem_start_addr_) == -1) {
-        DEBUG_ELOG("shmdt error: "<< strerror(errno) );
-		return false;
-	}
-    total_attached_ -- ;
+    if(shmdt(sh_mem_start_addr_) == -1) {
+        return Fail("shmdt");
+    }
+    sh_mem_start_addr_ = NULL;
     return true;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+// 다른 프로세스가 연결되어 있으면 OS 가 마지막 연결이 끊어질 때 실제로 삭제한다.
 bool SharedMemoryManager::RemoveShMem()
-{            
-    if(total_attached_ > 0 ) {
-        DEBUG_ELOG("Error : attached exists :" <<total_attached_ );
-		return false;
+{
+    if(sh_mem_start_addr_ != NULL) {
+        err_msg_ = "shared memory is still attached";
+        return false;
     }
-    if (shmctl(sh_mem_id_, IPC_RMID, (struct shmid_ds *)NULL) == -1) {
-        DEBUG_ELOG("Remove shared memoey error: "<< strerror(errno) );
-		return false;
+    if(shmctl(sh_mem_id_, IPC_RMID, NULL) == -1) {
+        return Fail("shmctl(IPC_RMID)");
     }
+    sh_mem_id_ = -1;
     return true;
 }
-
-
-
