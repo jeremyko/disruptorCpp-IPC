@@ -1,6 +1,6 @@
 # disruptorCpp-IPC
 
-## basic disruptor c++ implementation for IPC (Linux, Mac OS)
+## basic disruptor c++ implementation for IPC (Linux, Mac OS, Windows)
 [https://jeremyko.github.io/2015/09/06/disruptor.html](https://jeremyko.github.io/2015/09/06/disruptor.html)
 
 ### inter thread test 
@@ -28,6 +28,17 @@ A consumer that is gone for good still holds the producer, until the shared memo
 ### regression test
     cd tests/regression
     make test
+
+### build with CMake (Windows, Linux, Mac OS)
+    cmake -S . -B build
+    cmake --build build --config Release
+    ctest --test-dir build -C Release --output-on-failure
+
+On Windows :
+- The shared memory disappears when the last process using it exits.
+- It is shared only within the same login session.
+- SLEEPING_WAIT can be slow because of the timer resolution. BLOCKING_WAIT is recommended.
+- If you do not use CMake, compile with /utf-8.
 
 ### arbitrary length of data
 There is one downside here. this is a method of pre-allocating data of a fixed length, putting it in the ring buffer, and using it. 

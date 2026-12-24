@@ -33,7 +33,8 @@ namespace
 {
 // 생산자 대기용. spins --> yield --> sleep
 // 코어보다 스레드가 많으면 yield 만으로는 기다리는 상대가 실행되지 못해
-// 매우 느려질 수 있으므로 (macOS), 오래 기다리면 잠들어서 CPU 를 넘겨준다.
+// 매우 느려질 수 있으므로, 오래 기다리면 잠들어서 CPU 를 넘겨준다.
+// Windows 는 짧은 sleep 도 1~16ms 걸려 오히려 훨씬 느리므로 yield 만 사용한다.
 class ProducerBackoff
 {
     public:
@@ -46,7 +47,11 @@ class ProducerBackoff
                 count_++;
                 std::this_thread::yield();
             } else {
+#ifdef _WIN32
+                std::this_thread::yield();
+#else
                 std::this_thread::sleep_for(std::chrono::microseconds(1));
+#endif
             }
         }
 
@@ -169,7 +174,7 @@ bool SharedMemRingBuffer::InitRingBuffer(int size, shm_key_t shm_key)
     ring_buffer_.Attach(reinterpret_cast<OneBufferData*>(status_ + 1), size);
 
     switch(wait_strategy_type_) {
-        case BLOCKING_WAIT: wait_strategy_.reset(new BlockingWaitStrategy(status_)); break;
+        case BLOCKING_WAIT: wait_strategy_.reset(new BlockingWaitStrategy(status_, shm_key)); break;
         case YIELDING_WAIT: wait_strategy_.reset(new YieldingWaitStrategy(status_)); break;
         case SLEEPING_WAIT: wait_strategy_.reset(new SleepingWaitStrategy(status_)); break;
         default:
@@ -294,9 +299,9 @@ void SharedMemRingBuffer::SignalAll()
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-int64_t SharedMemRingBuffer::WaitFor(int /*user_id*/, int64_t index)
+int64_t SharedMemRingBuffer::WaitFor(int user_id, int64_t index)
 {
-    return wait_strategy_->Wait(index);
+    return wait_strategy_->Wait(user_id, index);
 }
 
 ///////////////////////////////////////////////////////////////////////////////

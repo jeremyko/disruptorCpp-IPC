@@ -27,10 +27,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
-#include "shared_notifier.hpp"
 
 #define CACHE_LINE_SIZE 64
 #define MAX_CONSUMER    200
+#include "shared_notifier.hpp"
+
 #define DEFAULT_RING_BUFFER_SIZE  1024
 #define DEFAULT_SHM_KEY 123456
 

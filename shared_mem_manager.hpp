@@ -33,7 +33,10 @@ typedef int shm_key_t;
 class SharedMemoryManager
 {
     public:
-        SharedMemoryManager() : sh_mem_id_(-1), sh_mem_start_addr_(NULL) {}
+        SharedMemoryManager();
+        ~SharedMemoryManager();
+        SharedMemoryManager(const SharedMemoryManager&) = delete;
+        SharedMemoryManager& operator=(const SharedMemoryManager&) = delete;
 
         // 이미 있으면 기존 공유메모리를 연다 (*first_created = false)
         bool CreateShMem(shm_key_t key, size_t size, bool* first_created);
@@ -46,7 +49,12 @@ class SharedMemoryManager
     private:
         bool Fail(const char* what);
 
+#ifdef _WIN32
+        void*   mapping_ ; // HANDLE. 마지막 핸들이 닫히면 OS 가 공유메모리를 삭제한다
+        size_t  size_ ;
+#else
         int     sh_mem_id_   ;
+#endif
         void*   sh_mem_start_addr_ ; // 연결되지 않은 상태면 NULL
         std::string err_msg_ ;
 };

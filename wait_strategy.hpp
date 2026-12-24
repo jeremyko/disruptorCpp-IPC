@@ -43,7 +43,7 @@ class WaitStrategyInterface
         explicit WaitStrategyInterface(RingBufferStatusOnSharedMem* status) : status_(status) {}
         virtual ~WaitStrategyInterface() {}
         // index 가 commit 될 때까지 대기하고, 현재 cursor 를 반환한다.
-        virtual int64_t Wait(int64_t index) = 0;
+        virtual int64_t Wait(int consumer_id, int64_t index) = 0;
         virtual void SignalAllWhenBlocking() {} //blocking strategy only
     protected:
         RingBufferStatusOnSharedMem* status_;
@@ -55,7 +55,7 @@ class YieldingWaitStrategy : public WaitStrategyInterface
     public:
         using WaitStrategyInterface::WaitStrategyInterface;
 
-        int64_t Wait(int64_t index) override {
+        int64_t Wait(int /*consumer_id*/, int64_t index) override {
             //spins --> yield
             int spin_count = 100;
             int64_t cursor;
@@ -76,7 +76,7 @@ class SleepingWaitStrategy : public WaitStrategyInterface
     public:
         using WaitStrategyInterface::WaitStrategyInterface;
 
-        int64_t Wait(int64_t index) override {
+        int64_t Wait(int /*consumer_id*/, int64_t index) override {
             //spins --> yield --> sleep
             int counter = 200;
             int64_t cursor;
@@ -97,10 +97,10 @@ class SleepingWaitStrategy : public WaitStrategyInterface
 class BlockingWaitStrategy : public WaitStrategyInterface
 {
     public:
-        explicit BlockingWaitStrategy(RingBufferStatusOnSharedMem* status)
-            : WaitStrategyInterface(status), notifier_(&status->notifier) {}
+        BlockingWaitStrategy(RingBufferStatusOnSharedMem* status, int shm_key)
+            : WaitStrategyInterface(status), notifier_(&status->notifier, shm_key) {}
 
-        int64_t Wait(int64_t index) override {
+        int64_t Wait(int consumer_id, int64_t index) override {
             //spins --> yield --> block
             //데이터가 계속 들어오는 동안 메시지마다 잠들고 깨우는 비용을 피한다.
             int counter = 200;
@@ -112,7 +112,7 @@ class BlockingWaitStrategy : public WaitStrategyInterface
                     counter--;
                     std::this_thread::yield();
                 } else {
-                    notifier_.WaitOnce([&] { return status_->cursor.load() >= index; });
+                    notifier_.WaitOnce(consumer_id, [&] { return status_->cursor.load() >= index; });
                 }
             }
             return cursor;

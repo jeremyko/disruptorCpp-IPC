@@ -23,8 +23,14 @@
 // 대기 전략별 처리량 측정. 설정마다 정해진 시간 동안 발행한다.
 // 실행: bench_strategy [설정당 시간(ms)]
 
+#ifdef _WIN32
+#include <process.h>
+#include <windows.h>
+#define getpid _getpid
+#else
 #include <sys/resource.h>
 #include <unistd.h>
+#endif
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -46,9 +52,30 @@ static void Publish(SharedMemRingBuffer& ring, int producer_id, int64_t value)
     ring.Commit(producer_id, index);
 }
 
-static double CpuSeconds(const struct rusage& u)
+struct Usage
 {
-    return u.ru_utime.tv_sec + u.ru_stime.tv_sec + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6;
+    double cpu_seconds;
+    long   voluntary_switch, involuntary_switch; // Windows 는 제공하지 않으므로 0
+};
+
+static Usage GetUsage()
+{
+    Usage usage = { 0, 0, 0 };
+#ifdef _WIN32
+    FILETIME created, exited, kernel, user;
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+    const unsigned long long ticks =
+        ((static_cast<unsigned long long>(kernel.dwHighDateTime) << 32) | kernel.dwLowDateTime) +
+        ((static_cast<unsigned long long>(user.dwHighDateTime) << 32) | user.dwLowDateTime);
+    usage.cpu_seconds = ticks / 1e7; // 100ns 단위
+#else
+    struct rusage u;
+    getrusage(RUSAGE_SELF, &u);
+    usage.cpu_seconds = u.ru_utime.tv_sec + u.ru_stime.tv_sec + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6;
+    usage.voluntary_switch   = u.ru_nvcsw;
+    usage.involuntary_switch = u.ru_nivcsw;
+#endif
+    return usage;
 }
 
 static bool Run(const char* name, ENUM_WAIT_STRATEGY strategy, int producers, int consumers, int duration_ms)
@@ -63,8 +90,7 @@ static bool Run(const char* name, ENUM_WAIT_STRATEGY strategy, int producers, in
         ring.RegisterConsumer(id, &start_index[id]);
     }
     std::atomic<int64_t> total(0);
-    struct rusage before, after;
-    getrusage(RUSAGE_SELF, &before);
+    const Usage before = GetUsage();
     const Clock::time_point start = Clock::now();
     const Clock::time_point deadline = start + std::chrono::milliseconds(duration_ms);
 
@@ -94,11 +120,12 @@ static bool Run(const char* name, ENUM_WAIT_STRATEGY strategy, int producers, in
         t.join();
     }
     const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
-    getrusage(RUSAGE_SELF, &after);
+    const Usage after = GetUsage();
     std::printf("%-8s %dP%dC : %10.0f msg/s, cpu %.1f cores, context switch %ld voluntary / %ld involuntary\n",
                 name, producers, consumers, total.load() / seconds,
-                (CpuSeconds(after) - CpuSeconds(before)) / seconds,
-                after.ru_nvcsw - before.ru_nvcsw, after.ru_nivcsw - before.ru_nivcsw);
+                (after.cpu_seconds - before.cpu_seconds) / seconds,
+                after.voluntary_switch - before.voluntary_switch,
+                after.involuntary_switch - before.involuntary_switch);
     std::fflush(stdout);
     return ring.TerminateRingBuffer();
 }

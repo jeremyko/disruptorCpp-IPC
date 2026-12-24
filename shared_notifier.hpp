@@ -28,10 +28,98 @@
 // Linux : futex. 잠금이 없으므로 대기 중인 프로세스가 강제 종료되어도 다른
 //         프로세스에 영향이 없다. (glibc 의 process-shared condvar 는 대기자가
 //         죽으면 이후 broadcast 가 영원히 멈출 수 있다)
+// Windows : 소비자별 named auto-reset event. 프로세스가 죽어도 잠긴 채로 남는 것이 없다.
 // 그 외 : process-shared mutex + condition variable
 
 #include <atomic>
 #include <cstdint>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <string>
+
+struct SharedNotifierState
+{
+    std::atomic<uint32_t> has_waiter;            // 하나라도 대기 중이면 1
+    std::atomic<uint32_t> waiting[MAX_CONSUMER]; // 소비자별 대기 여부
+};
+
+///////////////////////////////////////////////////////////////////////////////
+class SharedNotifier
+{
+    public:
+        SharedNotifier(SharedNotifierState* state, int shm_key) : state_(state), shm_key_(shm_key) {
+            for(std::atomic<HANDLE>& event : events_) {
+                event.store(NULL);
+            }
+        }
+        ~SharedNotifier() {
+            for(std::atomic<HANDLE>& event : events_) {
+                if(event.load() != NULL) {
+                    CloseHandle(event.load());
+                }
+            }
+        }
+        SharedNotifier(const SharedNotifier&) = delete;
+        SharedNotifier& operator=(const SharedNotifier&) = delete;
+
+        static void InitState(SharedNotifierState* state) {
+            state->has_waiter.store(0);
+            for(std::atomic<uint32_t>& waiting : state->waiting) {
+                waiting.store(0);
+            }
+        }
+
+        // auto-reset event 는 대기 직전에 신호가 와도 남아 있으므로 놓치지 않는다.
+        template<typename Predicate>
+        void WaitOnce(int consumer_id, Predicate is_ready) {
+            const HANDLE event = GetEvent(consumer_id);
+            state_->waiting[consumer_id].store(1);
+            state_->has_waiter.store(1);
+            if(!is_ready()) {
+                if(event != NULL) {
+                    WaitForSingleObject(event, 1000);
+                } else {
+                    Sleep(1);
+                }
+            }
+        }
+
+        void NotifyAll() {
+            if(state_->has_waiter.load() == 0 || state_->has_waiter.exchange(0) == 0) {
+                return;
+            }
+            for(int id = 0; id < MAX_CONSUMER; id++) {
+                if(state_->waiting[id].load() != 0 && state_->waiting[id].exchange(0) != 0) {
+                    SetEvent(GetEvent(id));
+                }
+            }
+        }
+
+    private:
+        // 이름이 같으면 어느 프로세스가 먼저 만들어도 같은 event 를 연다
+        HANDLE GetEvent(int consumer_id) {
+            HANDLE event = events_[consumer_id].load();
+            if(event == NULL) {
+                const std::string name = "Local\\disruptorCpp-IPC-" + std::to_string(shm_key_) +
+                                         "-event-" + std::to_string(consumer_id);
+                const HANDLE created = CreateEventA(NULL, FALSE, FALSE, name.c_str());
+                if(events_[consumer_id].compare_exchange_strong(event, created)) {
+                    return created;
+                }
+                CloseHandle(created); // 다른 스레드가 먼저 열었다
+            }
+            return event;
+        }
+
+        SharedNotifierState* state_;
+        const int            shm_key_;
+        std::atomic<HANDLE>  events_[MAX_CONSUMER];
+};
+
+#else // POSIX
 #include <time.h>
 
 #if defined(__linux__) && !defined(DISRUPTOR_USE_PTHREAD_NOTIFIER)
@@ -59,7 +147,7 @@ struct SharedNotifierState
 class SharedNotifier
 {
     public:
-        explicit SharedNotifier(SharedNotifierState* state) : state_(state) {}
+        SharedNotifier(SharedNotifierState* state, int /*shm_key*/) : state_(state) {}
 
         // 공유메모리를 만든 쪽에서 한번만 호출
         static void InitState(SharedNotifierState* state) {
@@ -87,7 +175,7 @@ class SharedNotifier
         // 알리는 쪽: 조건 변경      -> has_waiter 확인
         // 순서이므로 (모두 seq_cst) 둘 중 하나는 반드시 상대를 보게 된다.
         template<typename Predicate>
-        void WaitOnce(Predicate is_ready) {
+        void WaitOnce(int /*consumer_id*/, Predicate is_ready) {
 #ifdef DISRUPTOR_USE_FUTEX
             // sequence 를 has_waiter 보다 먼저 읽어야 한다. 반대로 하면 has_waiter 를 지운
             // 알림이 sequence 를 올린 다음의 값으로 잠들어 다음 알림을 놓칠 수 있다.
@@ -132,5 +220,7 @@ class SharedNotifier
     private:
         SharedNotifierState* state_;
 };
+
+#endif // _WIN32
 
 #endif //DISRUPTORCPP_SHARED_NOTIFIER_HPP

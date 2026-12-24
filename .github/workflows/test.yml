@@ -61,3 +61,38 @@ jobs:
           set -o pipefail
           ./tests/benchmark/bench_strategy 1000 | tee bench.txt
           echo "::notice title=benchmark ${{ matrix.os }}::$(awk '{printf "%s%%0A", $0}' bench.txt)"
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          cmake -S . -B build
+          cmake --build build --config Release
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure --timeout 180
+
+      - name: Inter process example
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          cd build/Release
+          ./consumer 0 & c0=$!
+          ./consumer 1 & c1=$!
+          sleep 1
+          ./producer
+          wait $c0
+          wait $c1
+
+      - name: Wait strategy benchmark
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          ./build/Release/bench_strategy 1000 | tee bench.txt
+          echo "::notice title=benchmark windows::$(awk '{sub(/\r$/, ""); printf "%s%%0A", $0}' bench.txt)"

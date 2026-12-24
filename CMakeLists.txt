@@ -1,0 +1,28 @@
+cmake_minimum_required(VERSION 3.10)
+project(disruptorCpp-IPC CXX)
+
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+find_package(Threads REQUIRED)
+
+add_library(disruptor_ipc STATIC ring_buffer_on_shmem.cpp shared_mem_manager.cpp)
+target_include_directories(disruptor_ipc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(disruptor_ipc PUBLIC Threads::Threads)
+if(MSVC)
+    target_compile_options(disruptor_ipc PUBLIC /utf-8 /W4)
+else()
+    target_compile_options(disruptor_ipc PUBLIC -Wall -Wextra)
+endif()
+
+enable_testing()
+foreach(name inter_process/producer inter_process/consumer inter_thread/inter_thread_test regression/regression_test
+             benchmark/bench_strategy)
+    get_filename_component(target ${name} NAME)
+    add_executable(${target} tests/${name}.cpp)
+    target_link_libraries(${target} PRIVATE disruptor_ipc)
+endforeach()
+add_test(NAME inter_thread_test COMMAND inter_thread_test)
+add_test(NAME regression_test COMMAND regression_test)

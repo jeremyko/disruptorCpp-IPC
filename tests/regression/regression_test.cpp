@@ -34,9 +34,15 @@
 
 #include "../../ring_buffer_on_shmem.hpp"
 
+#ifdef _WIN32
+#include <process.h>
+#include <windows.h>
+#define getpid _getpid
+#else
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #define CHECK(cond) do { if(!(cond)) { \
     std::cerr << "  " << __FILE__ << ":" << __LINE__ << " failed: " #cond "\n"; return false; } } while(0)
@@ -79,20 +85,99 @@ static bool ConsumeSequence(SharedMemRingBuffer& ring, int id, int64_t first, in
     return ok;
 }
 
-static bool WaitChild(pid_t pid, int timeout_ms, bool* success)
+static void SleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+///////////////////////////////////////////////////////////////////////////////
+// 자식 프로세스에서 실행되는 역할. 성공하면 0
+static int RunChild(const std::string& role, int id, int64_t arg)
+{
+    SharedMemRingBuffer ring(BLOCKING_WAIT);
+    if(role == "start") { // arg : 동시에 시작할 시각
+        while(Clock::now().time_since_epoch().count() < arg) {}
+        int64_t index = -1;
+        return ring.InitRingBuffer(64, g_key) && ring.RegisterConsumer(id, &index) && index == 0 ? 0 : 1;
+    }
+    if(!ring.InitRingBuffer(1024, g_key)) {
+        return 1;
+    }
+    if(role == "consume") { // arg : 읽을 개수
+        return ConsumeSequence(ring, id, 0, arg - 1) ? 0 : 1;
+    }
+    for(int64_t i = 0; i < arg; i++) { // "produce"
+        Publish(ring, i);
+        SleepMs(2);
+    }
+    return 0;
+}
+
+#ifdef _WIN32
+typedef HANDLE Child;
+
+static Child StartChild(const char* role, int id, int64_t arg)
+{
+    char path[MAX_PATH];
+    GetModuleFileNameA(NULL, path, MAX_PATH);
+    std::string command = "\"" + std::string(path) + "\" --child " + role + " " + std::to_string(id) +
+                          " " + std::to_string(arg) + " " + std::to_string(g_key);
+    STARTUPINFOA startup = {};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION info = {};
+    if(!CreateProcessA(NULL, &command[0], NULL, NULL, FALSE, 0, NULL, NULL, &startup, &info)) {
+        return NULL;
+    }
+    CloseHandle(info.hThread);
+    return info.hProcess;
+}
+
+static void KillChild(Child child)
+{
+    TerminateProcess(child, 9);
+    WaitForSingleObject(child, INFINITE);
+    CloseHandle(child);
+}
+
+static bool WaitChild(Child child, int timeout_ms)
+{
+    if(WaitForSingleObject(child, timeout_ms) != WAIT_OBJECT_0) {
+        KillChild(child);
+        return false;
+    }
+    DWORD code = 1;
+    GetExitCodeProcess(child, &code);
+    CloseHandle(child);
+    return code == 0;
+}
+#else
+typedef pid_t Child;
+
+static Child StartChild(const char* role, int id, int64_t arg)
+{
+    const pid_t pid = fork();
+    if(pid == 0) {
+        _exit(RunChild(role, id, arg));
+    }
+    return pid;
+}
+
+static void KillChild(Child child)
+{
+    kill(child, SIGKILL);
+    waitpid(child, NULL, 0);
+}
+
+static bool WaitChild(Child child, int timeout_ms)
 {
     for(int i = 0; i < timeout_ms / 5; i++) {
         int status = 0;
-        if(waitpid(pid, &status, WNOHANG) == pid) {
-            *success = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-            return true;
+        if(waitpid(child, &status, WNOHANG) == child) {
+            return WIFEXITED(status) && WEXITSTATUS(status) == 0;
         }
-        usleep(5000);
+        SleepMs(5);
     }
-    kill(pid, SIGKILL);
-    waitpid(pid, NULL, 0);
+    KillChild(child);
     return false;
 }
+#endif
 
 ///////////////////////////////////////////////////////////////////////////////
 static bool TestInvalidArguments()
@@ -298,24 +383,21 @@ static bool TestBlockingLatency()
 // 여러 프로세스가 동시에 시작해도 초기화 전 상태를 보면 안된다.
 static bool TestSimultaneousStart()
 {
+#ifdef _WIN32
+    const int ROUNDS = 100, LEAD_MS = 60; // 프로세스 생성이 느리다
+#else
+    const int ROUNDS = 200, LEAD_MS = 2;
+#endif
     int failed = 0;
-    for(int round = 0; round < 200; round++) {
+    for(int round = 0; round < ROUNDS; round++) {
         RemoveShm();
-        const Clock::time_point start = Clock::now() + std::chrono::milliseconds(2);
-        std::vector<pid_t> children;
+        const int64_t start = (Clock::now() + std::chrono::milliseconds(LEAD_MS)).time_since_epoch().count();
+        std::vector<Child> children;
         for(int id = 0; id < 4; id++) {
-            const pid_t pid = fork();
-            if(pid == 0) {
-                while(Clock::now() < start) {}
-                SharedMemRingBuffer ring(BLOCKING_WAIT);
-                int64_t index = -1;
-                _exit(ring.InitRingBuffer(64, g_key) && ring.RegisterConsumer(id, &index) && index == 0 ? 0 : 1);
-            }
-            children.push_back(pid);
+            children.push_back(StartChild("start", id, start));
         }
-        for(pid_t pid : children) {
-            bool success = false;
-            failed += !(WaitChild(pid, 5000, &success) && success);
+        for(Child child : children) {
+            failed += !WaitChild(child, 5000);
         }
     }
     CHECK(failed == 0);
@@ -330,32 +412,19 @@ static bool TestKilledWaiter()
         RemoveShm();
         SharedMemRingBuffer ring(BLOCKING_WAIT);
         CHECK(ring.InitRingBuffer(1024, g_key));
-        pid_t consumers[2];
+        Child consumers[2];
         for(int id = 0; id < 2; id++) {
             int64_t index = -1;
             CHECK(ring.RegisterConsumer(id, &index));
-            consumers[id] = fork();
-            if(consumers[id] == 0) {
-                SharedMemRingBuffer child_ring(BLOCKING_WAIT);
-                _exit(child_ring.InitRingBuffer(1024, g_key) && ConsumeSequence(child_ring, id, 0, COUNT - 1) ? 0 : 1);
-            }
+            consumers[id] = StartChild("consume", id, COUNT);
         }
-        usleep(100000);
-        kill(consumers[1], SIGKILL);
-        waitpid(consumers[1], NULL, 0);
-        const pid_t producer = fork();
-        if(producer == 0) {
-            for(int i = 0; i < COUNT; i++) {
-                Publish(ring, i);
-                usleep(2000);
-            }
-            _exit(0);
-        }
-        bool producer_ok = false, consumer_ok = false;
-        const bool producer_done = WaitChild(producer, 5000, &producer_ok);
-        const bool consumer_done = WaitChild(consumers[0], 5000, &consumer_ok);
-        CHECK(producer_done && producer_ok);
-        CHECK(consumer_done && consumer_ok);
+        SleepMs(200);
+        KillChild(consumers[1]);
+        const Child producer = StartChild("produce", 0, COUNT);
+        const bool producer_ok = WaitChild(producer, 5000);
+        const bool consumer_ok = WaitChild(consumers[0], 5000);
+        CHECK(producer_ok);
+        CHECK(consumer_ok);
     }
     return true;
 }
@@ -376,6 +445,10 @@ int main(int argc, char* argv[])
         { "SimultaneousStart",     TestSimultaneousStart },
         { "KilledWaiter",          TestKilledWaiter },
     };
+    if(argc == 6 && std::strcmp(argv[1], "--child") == 0) {
+        g_key = std::atoi(argv[5]);
+        return RunChild(argv[2], std::atoi(argv[3]), std::atoll(argv[4]));
+    }
     g_key = 0x44000000 | (getpid() & 0xffffff);
     int run = 0, failed = 0;
     for(const auto& test : tests) {
@@ -384,7 +457,9 @@ int main(int argc, char* argv[])
         }
         RemoveShm();
         std::cout << "[RUN ] " << test.name << std::endl;
+#ifndef _WIN32
         alarm(60); // 멈추면 SIGALRM 으로 종료
+#endif
         const bool ok = test.run();
         std::cout << (ok ? "[ OK ] " : "[FAIL] ") << test.name << std::endl;
         run++;

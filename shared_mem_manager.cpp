@@ -25,10 +25,106 @@
 #include "shared_mem_manager.hpp"
 #include "common_def.hpp"
 
+#ifdef _WIN32
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+///////////////////////////////////////////////////////////////////////////////
+SharedMemoryManager::SharedMemoryManager() : mapping_(NULL), size_(0), sh_mem_start_addr_(NULL)
+{
+}
+
+///////////////////////////////////////////////////////////////////////////////
+SharedMemoryManager::~SharedMemoryManager()
+{
+    if(mapping_ != NULL) {
+        CloseHandle(mapping_);
+    }
+}
+
+///////////////////////////////////////////////////////////////////////////////
+bool SharedMemoryManager::Fail(const char* what)
+{
+    err_msg_ = std::string(what) + " error: " + std::to_string(GetLastError());
+    DEBUG_ELOG(err_msg_);
+    return false;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+bool SharedMemoryManager::CreateShMem(shm_key_t key, size_t size, bool* first_created)
+{
+    *first_created = false;
+    if(mapping_ != NULL) {
+        CloseHandle(mapping_);
+    }
+    size_ = size;
+    const unsigned long long size64 = size;
+    const std::string name = "Local\\disruptorCpp-IPC-" + std::to_string(key);
+    mapping_ = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
+                                  static_cast<DWORD>(size64 >> 32), static_cast<DWORD>(size64), name.c_str());
+    if(mapping_ == NULL) {
+        return Fail("CreateFileMapping");
+    }
+    *first_created = (GetLastError() != ERROR_ALREADY_EXISTS);
+    return true;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+bool SharedMemoryManager::AttachShMem()
+{
+    // 기존 공유메모리가 요청한 크기보다 작으면 여기서 실패한다
+    sh_mem_start_addr_ = MapViewOfFile(mapping_, FILE_MAP_ALL_ACCESS, 0, 0, size_);
+    return sh_mem_start_addr_ != NULL || Fail("MapViewOfFile");
+}
+
+///////////////////////////////////////////////////////////////////////////////
+bool SharedMemoryManager::DetachShMem()
+{
+    if(sh_mem_start_addr_ == NULL) {
+        err_msg_ = "shared memory is not attached";
+        return false;
+    }
+    if(!UnmapViewOfFile(sh_mem_start_addr_)) {
+        return Fail("UnmapViewOfFile");
+    }
+    sh_mem_start_addr_ = NULL;
+    return true;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// Windows 는 강제 삭제가 없다. 다른 프로세스가 열고 있으면 계속 남아 있다.
+bool SharedMemoryManager::RemoveShMem()
+{
+    if(sh_mem_start_addr_ != NULL) {
+        err_msg_ = "shared memory is still attached";
+        return false;
+    }
+    if(mapping_ == NULL || !CloseHandle(mapping_)) {
+        return Fail("CloseHandle");
+    }
+    mapping_ = NULL;
+    return true;
+}
+
+#else // POSIX
+
 #include <errno.h>
 #include <string.h>
 #include <sys/ipc.h>
 #include <sys/shm.h>
+
+///////////////////////////////////////////////////////////////////////////////
+SharedMemoryManager::SharedMemoryManager() : sh_mem_id_(-1), sh_mem_start_addr_(NULL)
+{
+}
+
+///////////////////////////////////////////////////////////////////////////////
+SharedMemoryManager::~SharedMemoryManager()
+{
+}
 
 ///////////////////////////////////////////////////////////////////////////////
 bool SharedMemoryManager::Fail(const char* what)
@@ -98,3 +194,5 @@ bool SharedMemoryManager::RemoveShMem()
     sh_mem_id_ = -1;
     return true;
 }
+
+#endif // _WIN32
