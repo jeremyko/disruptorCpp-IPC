@@ -55,7 +55,9 @@ int main()
 }
 ```
 
-Start the consumer first. A new consumer starts from the most recently committed data, not from the oldest.
+If a consumer must receive all data, start it before the producer. Otherwise, you can start it at any time : a consumer id that registers for the first time starts from the most recently committed data, and does not receive anything older.
+If a consumer restarts with the same id, it continues after the last data it committed with `CommitRead`.
+If no consumer has registered yet, the producer stops when the buffer is full, and waits until the first consumer registers.
 
 To send your own data, change `OneBufferData` in `common_def.hpp`.
 Use only plain fixed-size members. Pointers and types like `std::string` do not work across processes.
@@ -92,8 +94,14 @@ How a consumer waits for new data :
     ./consumer 0
     ./consumer 1
     ./producer
-    # shared memory remains after the test, so a restarted consumer resumes from its last read index.
-    # to start over, or if you have changed the buffer size : ipcrm -M 123456
+
+On Linux and Mac OS, the shared memory remains after the programs exit, so a restarted consumer resumes from its last read index.
+To start over, or if you have changed the buffer size, stop all the programs and remove the shared memory :
+
+    ipcrm -M <shared memory key>
+
+The key is the second argument you pass to `InitRingBuffer`. For example, if you call `InitRingBuffer(4096, 123458)`, run `ipcrm -M 123458`.
+If you do not pass a key, `DEFAULT_SHM_KEY` (123456) in `common_def.hpp` is used. This test does not pass one, so run `ipcrm -M 123456`.
 
 A producer waits when the buffer is full until every registered consumer reads the data.
 A consumer that is gone for good still holds the producer, until the shared memory is reset.
